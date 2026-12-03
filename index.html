@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Website Uptime Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+    body { margin: 0; background: #f6f8fa; color: #1f2328; padding: 32px 20px; }
+    .container { max-width: 980px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 20px; border-bottom: 1px solid #d0d7de; padding-bottom: 14px; }
+    h1 { margin: 0; font-size: 1.4rem; font-weight: 650; letter-spacing: -0.02em; }
+    .subtitle { color: #656d76; margin: 4px 0 0; font-size: 0.88rem; }
+
+    .add-bar {
+      display: flex; gap: 10px; background: #ffffff; padding: 12px;
+      border-radius: 8px; border: 1px solid #d0d7de; margin-bottom: 22px; flex-wrap: wrap;
+    }
+    .add-bar input {
+      flex: 1; min-width: 200px; padding: 8px 12px; border-radius: 6px;
+      border: 1px solid #d0d7de; background: #f6f8fa; color: #1f2328; font-size: 0.9rem;
+    }
+    .add-bar input:focus { outline: 2px solid #0969da; background: #fff; border-color: transparent; }
+    .btn {
+      padding: 8px 14px; border: 1px solid rgba(31,35,40,0.15); border-radius: 6px; font-weight: 500;
+      cursor: pointer; font-size: 0.85rem;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: #1f883d; color: #fff; }
+    .btn-secondary { background: #f6f8fa; color: #24292f; padding: 5px 10px; font-size: 0.8rem; }
+    .btn-danger { background: #fff; color: #cf222e; border-color: #d0d7de; padding: 5px 10px; font-size: 0.8rem; }
+    .btn-danger:hover { background: #ffebe9; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 16px; }
+    .card {
+      background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px;
+      padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .site-name { font-size: 1.05rem; font-weight: 600; margin: 0; }
+    .site-url { color: #0969da; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; text-decoration: none; word-break: break-all; }
+    .site-url:hover { text-decoration: underline; }
+
+    .badge {
+      padding: 3px 9px; border-radius: 999px; font-weight: 600; font-size: 0.74rem;
+      letter-spacing: 0.03em; white-space: nowrap;
+    }
+    .UP { background: #dafbe1; color: #116329; border: 1px solid #aceebb; }
+    .SLOW { background: #fff8c5; color: #9a6700; border: 1px solid #f5e08e; }
+    .DOWN { background: #ffebe9; color: #cf222e; border: 1px solid #ffcecb; }
+    .PENDING { background: #eaeef2; color: #57606a; }
+
+    .metrics {
+      display: flex; gap: 18px; font-size: 0.84rem; color: #57606a;
+      border-top: 1px solid #eaeef2; border-bottom: 1px solid #eaeef2; padding: 8px 0;
+    }
+    .metrics span strong { color: #1f2328; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    .ai-box { padding: 10px 12px; border-radius: 6px; font-size: 0.84rem; line-height: 1.45; }
+    .ai-box.DOWN { background: #ffebe9; border-left: 3px solid #cf222e; color: #82071e; }
+    .ai-box.SLOW { background: #fff8c5; border-left: 3px solid #bf8700; color: #633c01; }
+
+    .chart-wrap { height: 120px; position: relative; }
+    .card-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
+    .empty { text-align: center; color: #656d76; padding: 48px; grid-column: 1 / -1; background: #fff; border: 1px dashed #d0d7de; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Website Uptime Monitor</h1>
+    
+
+    <form class="add-bar" id="addForm">
+      <input type="text" id="siteName" placeholder="Friendly name (optional, e.g. Main API)" />
+      <input type="text" id="siteUrl" placeholder="https://example.com" required />
+      <button type="submit" class="btn btn-primary" id="addBtn">+ Add Website</button>
+    </form>
+
+    <div class="grid" id="sitesGrid"></div>
+  </div>
+
+  <script>
+    const charts = {};
+
+    function timeAgo(isoStr) {
+      if (!isoStr) return "Never";
+      const secs = Math.max(0, Math.floor((Date.now() - new Date(isoStr).getTime()) / 1000));
+      if (secs < 60) return `${secs}s ago`;
+      const mins = Math.floor(secs / 60);
+      if (mins < 60) return `${mins}m ago`;
+      return `${Math.floor(mins / 60)}h ago`;
+    }
+
+    async function loadSites() {
+      const res = await fetch("/api/sites");
+      const sites = await res.json();
+      const grid = document.getElementById("sitesGrid");
+
+      if (!sites.length) {
+        grid.innerHTML = `<div class="empty">No websites monitored yet. Paste a URL above to begin!</div>`;
+        return;
+      }
+
+      // Destroy old chart instances before re-rendering
+      Object.values(charts).forEach(c => c.destroy());
+
+      grid.innerHTML = sites.map(site => `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="site-name">${escapeHtml(site.name)}</h3>
+              <a class="site-url" href="${escapeHtml(site.url)}" target="_blank">${escapeHtml(site.url)}</a>
+            </div>
+            <span class="badge ${site.status}">${site.status}</span>
+          </div>
+
+          <div class="metrics">
+            <span>Uptime: <strong>${site.uptime_pct}%</strong></span>
+            <span>Latency: <strong>${site.ms} ms</strong></span>
+            <span>Tested: <strong>${timeAgo(site.checked_at)}</strong></span>
+          </div>
+
+          ${site.ai_reason && (site.status === "DOWN" || site.status === "SLOW") ? `
+            <div class="ai-box ${site.status}">
+              <strong>AI Diagnosis:</strong> ${escapeHtml(site.ai_reason)}
+            </div>
+          ` : ""}
+
+          <div class="chart-wrap">
+            <canvas id="chart-${site.id}"></canvas>
+          </div>
+
+          <div class="card-actions">
+            <button class="btn btn-secondary" onclick="testNow(${site.id}, this)">Test Now</button>
+            <button class="btn btn-danger" onclick="removeSite(${site.id})">Remove</button>
+          </div>
+        </div>
+      `).join("");
+
+      sites.forEach(site => renderChart(site));
+    }
+
+    function renderChart(site) {
+      const ctx = document.getElementById(`chart-${site.id}`);
+      if (!ctx) return;
+      const labels = site.history.map(h =>
+        new Date(h.checked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      );
+      const data = site.history.map(h => h.ms);
+      const color = site.status === "DOWN" ? "#f87171" : site.status === "SLOW" ? "#fbbf24" : "#34d399";
+
+      charts[site.id] = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels,
+          datasets: [{
+            label: "Response Time (ms)",
+            data,
+            borderColor: color,
+            backgroundColor: color + "22",
+            fill: true,
+            tension: 0.3,
+            pointRadius: 3
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: "#64748b", maxTicksLimit: 5 }, grid: { display: false } },
+            y: { beginAtZero: true, ticks: { color: "#64748b" }, grid: { color: "#334155" } }
+          }
+        }
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    document.getElementById("addForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("addBtn");
+      const name = document.getElementById("siteName").value;
+      const url = document.getElementById("siteUrl").value;
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      try {
+        await fetch("/api/sites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, url })
+        });
+        document.getElementById("siteName").value = "";
+        document.getElementById("siteUrl").value = "";
+        await loadSites();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "+ Add Website";
+      }
+    });
+
+    async function testNow(id, btn) {
+      btn.disabled = true;
+      btn.textContent = "Testing...";
+      try {
+        await fetch(`/api/sites/${id}/check`, { method: "POST" });
+        await loadSites();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Test Now";
+      }
+    }
+
+    async function removeSite(id) {
+      await fetch(`/api/sites/${id}`, { method: "DELETE" });
+      await loadSites();
+    }
+
+    loadSites();
+    setInterval(loadSites, 15000);
+  </script>
+</body>
+</html>
